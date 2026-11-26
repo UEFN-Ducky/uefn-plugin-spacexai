@@ -158,6 +158,25 @@ def test_missing_grok_installs_then_finds_it_without_a_restart(monkeypatch, tmp_
     assert grok_login.grok_bin().endswith("grok.exe" if os.name == "nt" else "grok")
 
 
+def test_darwin_installs_with_install_sh_into_grok_bin(monkeypatch, tmp_path) -> None:
+    """macOS: xAI's install.sh, then ~/.grok/bin/grok (no .exe) even before PATH has it."""
+    import sys
+
+    from backend import grok_login
+    from backend.agent.coding_agents import base
+
+    monkeypatch.setattr(grok_login.os, "name", "posix")
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(grok_login.Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setattr(base, "which_cli", lambda name, override="": "")
+    assert grok_login._install_argv() == ["sh", "-c", "curl -fsSL https://x.ai/cli/install.sh | bash"]
+    assert grok_login._hidden() == {}
+    exe = tmp_path / ".grok" / "bin" / "grok"
+    exe.parent.mkdir(parents=True)
+    exe.write_bytes(b"\xcf\xfa\xed\xfe")
+    assert grok_login.grok_bin() == str(exe)
+
+
 def test_default_account_is_grok_own_home(monkeypatch, tmp_path) -> None:
     from backend import grok_login
     from backend.grok_build_adapter import account_env
