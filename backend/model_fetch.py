@@ -8,7 +8,10 @@ import time
 from dataclasses import fields
 from typing import Any
 
-from backend.agent.model_fetch import ModelInfo, _cache_put
+try:
+    from backend.plugin_api import ModelInfo, _cache_put
+except ImportError:  # app older than backend.plugin_api
+    from backend.agent.model_fetch import ModelInfo, _cache_put
 
 from .spacexai_provider import SPACEXAI_BASE_URL
 

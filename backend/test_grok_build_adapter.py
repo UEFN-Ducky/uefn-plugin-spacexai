@@ -9,7 +9,10 @@ from typing import Any
 import pytest
 
 import backend.grok_build_adapter as adapter_module
-from backend.agent import secrets
+try:
+    from backend.plugin_api import secrets
+except ImportError:  # app older than backend.plugin_api
+    from backend.agent import secrets
 from backend.grok_build_adapter import GrokBuildAdapter, _option_for_added_project, _prompt_blocks
 
 _FAKE_AGENT = r"""from __future__ import annotations

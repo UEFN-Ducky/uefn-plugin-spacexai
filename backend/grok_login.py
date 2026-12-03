@@ -29,7 +29,10 @@ def grok_home(config_dir: Any) -> Path:
 
 def grok_bin(override: str = "") -> str:
     """PATH first, then the installer's own folder: a fresh install isn't on this process's PATH."""
-    from backend.agent.coding_agents.base import which_cli
+    try:
+        from backend.plugin_api import which_cli
+    except ImportError:  # app older than backend.plugin_api
+        from backend.agent.coding_agents.base import which_cli
 
     found = which_cli("grok", override)
     if found or (override or "").strip():

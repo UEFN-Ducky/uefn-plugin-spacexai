@@ -39,7 +39,10 @@ def _normalize_model(model: str) -> str:
 
 
 def _resolve_api_fallback(model_id: str) -> tuple[str, str] | None:
-    from backend.agent.secrets import has_key
+    try:
+        from backend.plugin_api import has_key
+    except ImportError:  # app older than backend.plugin_api
+        from backend.agent.secrets import has_key
 
     if not has_key("spacexai"):
         return None

@@ -12,13 +12,22 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from backend.agent.coding_agents.base import (
-    CodingAgentCapabilities,
-    CodingAgentInfo,
-    CodingAgentLaunchResult,
-)
-from backend.agent.coding_agents.cli_shared import truncate_tool_result
-from backend.agent.coding_agents.settings_helpers import coding_agent_cfg
+try:
+    from backend.plugin_api import CodingAgentCapabilities, CodingAgentInfo, CodingAgentLaunchResult
+except ImportError:  # app older than backend.plugin_api
+    from backend.agent.coding_agents.base import (
+        CodingAgentCapabilities,
+        CodingAgentInfo,
+        CodingAgentLaunchResult,
+    )
+try:
+    from backend.plugin_api import truncate_tool_result
+except ImportError:  # app older than backend.plugin_api
+    from backend.agent.coding_agents.cli_shared import truncate_tool_result
+try:
+    from backend.plugin_api import coding_agent_cfg
+except ImportError:  # app older than backend.plugin_api
+    from backend.agent.coding_agents.settings_helpers import coding_agent_cfg
 
 from .grok_login import grok_bin, grok_home, login_state, start_browser_login
 from .grok_acp import (
@@ -91,7 +100,10 @@ def account_env(config_dir: str | None) -> dict[str, str]:
     folder = Path(config_dir)
     folder.mkdir(parents=True, exist_ok=True)
     try:
-        from backend.agent.accounts import share_config
+        try:
+            from backend.plugin_api import share_config
+        except ImportError:  # app older than backend.plugin_api
+            from backend.agent.accounts import share_config
 
         share_config(Path.home() / ".grok", folder, SHARED_DIRS, SHARED_FILES)
     except Exception:
@@ -154,7 +166,10 @@ def pick_xai_key(env: dict[str, str]) -> tuple[str, str]:
     if env.get("XAI_API_KEY") or env.get(HOME_ENV):
         return "", ""
     try:
-        from backend.agent import accounts
+        try:
+            from backend.plugin_api import accounts
+        except ImportError:  # app older than backend.plugin_api
+            from backend.agent import accounts
 
         acc = accounts.pick_account("spacexai")
         key = (accounts.account_key("spacexai", acc) or "").strip()
@@ -163,7 +178,10 @@ def pick_xai_key(env: dict[str, str]) -> tuple[str, str]:
     except Exception:
         pass
     try:
-        from backend.agent.secrets import get_key
+        try:
+            from backend.plugin_api import get_key
+        except ImportError:  # app older than backend.plugin_api
+            from backend.agent.secrets import get_key
 
         return "default", str(get_key("spacexai") or "").strip()
     except Exception:  # noqa: BLE001 - plugin may load before the host secrets service
@@ -175,7 +193,10 @@ def note_key_limit(account_id: str, *texts: Any) -> None:
     if not account_id or not any(is_limit_error(t) for t in texts if t):
         return
     try:
-        from backend.agent.accounts import mark_exhausted
+        try:
+            from backend.plugin_api import mark_exhausted
+        except ImportError:  # app older than backend.plugin_api
+            from backend.agent.accounts import mark_exhausted
 
         mark_exhausted("spacexai", account_id)
     except Exception:
@@ -416,9 +437,12 @@ class _AcpStream:
         }
         if not failed:
             try:
-                from frontend.ui_web.verse_editor.agent_sync import (
-                    file_edit_meta_for_stream,
-                )
+                try:
+                    from backend.plugin_api import file_edit_meta_for_stream
+                except ImportError:  # app older than backend.plugin_api
+                    from frontend.ui_web.verse_editor.agent_sync import (
+                        file_edit_meta_for_stream,
+                    )
 
                 file_edit = file_edit_meta_for_stream(title, arguments, result_text)
                 if file_edit:
@@ -508,7 +532,10 @@ class _AcpStream:
 def _option_for_added_project(params: dict[str, Any]) -> str:
     """allow_always when the tool names a project from the header dropdown."""
     try:
-        from frontend.ui_web.recent_projects import load_recent_projects
+        try:
+            from backend.plugin_api import load_recent_projects
+        except ImportError:  # app older than backend.plugin_api
+            from frontend.ui_web.recent_projects import load_recent_projects
 
         roots = [str(Path(p).resolve()) for p in load_recent_projects() if Path(p).is_dir()]
     except Exception:
@@ -620,7 +647,10 @@ class _PermissionBroker:
             ],
         }
         try:
-            from backend.panel.rpc import panel_rpc
+            try:
+                from backend.plugin_api import panel_rpc
+            except ImportError:  # app older than backend.plugin_api
+                from backend.panel.rpc import panel_rpc
 
             answer = panel_rpc("ask_user", payload, timeout=_PERMISSION_TIMEOUT_S)
         except Exception:  # noqa: BLE001 - panel absence/closure must fail closed
@@ -830,7 +860,10 @@ class GrokBuildAdapter:
             )
             proc = client.start()
             try:
-                from backend.agent.coding_agents.proc_exec import register_process
+                try:
+                    from backend.plugin_api import register_process
+                except ImportError:  # app older than backend.plugin_api
+                    from backend.agent.coding_agents.proc_exec import register_process
 
                 register_process(conv_id, proc)
                 registered = True
@@ -991,7 +1024,10 @@ class GrokBuildAdapter:
         finally:
             if registered and proc is not None:
                 try:
-                    from backend.agent.coding_agents.proc_exec import unregister_process
+                    try:
+                        from backend.plugin_api import unregister_process
+                    except ImportError:  # app older than backend.plugin_api
+                        from backend.agent.coding_agents.proc_exec import unregister_process
 
                     unregister_process(conv_id, proc)
                 except Exception:  # noqa: BLE001 - cleanup must not mask the turn result
