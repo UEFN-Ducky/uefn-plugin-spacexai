@@ -313,6 +313,9 @@ def _tool_result_text(tool: dict[str, Any]) -> str:
 class _AcpStream:
     """Map ACP session updates onto Ducky's live and persisted event shapes."""
 
+    _FLUSH_CHARS = 800
+    _FLUSH_SECS = 0.16
+
     def __init__(
         self, conv_id: str, run_id: str, push: Callable[[dict[str, Any]], None]
     ) -> None:
@@ -326,6 +329,11 @@ class _AcpStream:
         self._seg_text: list[str] = []
         self._seg_thinking: list[str] = []
         self._tools: dict[str, dict[str, Any]] = {}
+        self._shown_tool: str | None = None
+        self._tool_queue: list[str] = []
+        self._delta_buf: list[str] = []
+        self._delta_kind = "text_delta"
+        self._delta_last_flush = 0.0
 
     def _emit(self, event: dict[str, Any]) -> None:
         event.setdefault("conv_id", self.conv_id)
@@ -333,18 +341,41 @@ class _AcpStream:
             event.setdefault("run_id", self.run_id)
         self.push(event)
 
+    def _queue_delta(self, kind: str, text: str) -> None:
+        if not text:
+            return
+        if kind != self._delta_kind:
+            self.flush_stream()
+            self._delta_kind = kind
+        self._delta_buf.append(text)
+        now = time.monotonic()
+        if (
+            sum(len(t) for t in self._delta_buf) >= self._FLUSH_CHARS
+            or now - self._delta_last_flush >= self._FLUSH_SECS
+        ):
+            self.flush_stream()
+
+    def flush_stream(self) -> None:
+        if not self._delta_buf:
+            self._delta_last_flush = time.monotonic()
+            return
+        text = "".join(self._delta_buf)
+        self._delta_buf = []
+        self._delta_last_flush = time.monotonic()
+        self._emit({"type": self._delta_kind, "text": text})
+
     def _emit_text(self, text: str) -> None:
         if not text:
             return
         self.text_parts.append(text)
         self._seg_text.append(text)
-        self._emit({"type": "text_delta", "text": text})
+        self._queue_delta("text_delta", text)
 
     def _emit_thinking(self, text: str) -> None:
         if not text:
             return
         self._seg_thinking.append(text)
-        self._emit({"type": "thinking", "text": text})
+        self._queue_delta("thinking", text)
 
     def _flush_segments(self) -> None:
         thinking = "".join(self._seg_thinking).strip()
@@ -360,6 +391,7 @@ class _AcpStream:
         return "".join(self._seg_text).strip()
 
     def finalize_blocks(self) -> list[dict[str, Any]]:
+        self.flush_stream()
         thinking = "".join(self._seg_thinking).strip()
         if thinking:
             self.blocks.append({"type": "thinking", "text": thinking})
@@ -384,9 +416,27 @@ class _AcpStream:
                 return {"path": paths[0], "paths": paths}
         return {}
 
+    def _push_tool_start(self, tool_id: str) -> None:
+        self.flush_stream()
+        entry = self._tools.get(tool_id) or {}
+        title = str(entry.get("title") or "Grok Build tool")
+        arguments = entry.get("arguments") if isinstance(entry.get("arguments"), dict) else {}
+        self._emit(
+            {
+                "type": "tool",
+                "text": f"⚙ {title}",
+                "tool": {
+                    "name": title,
+                    "arguments": arguments,
+                    "status": "pending",
+                },
+            }
+        )
+        self._shown_tool = tool_id
+
     def _open_tool(self, tool: dict[str, Any]) -> dict[str, Any]:
         tool_id = (
-            str(tool.get("toolCallId") or "").strip() or f"tool-{len(self._tools) + 1}"
+            str(tool.get("toolCallId") or "").strip() or f"tool-{len(self._tools) + len(self.blocks) + 1}"
         )
         current = self._tools.get(tool_id)
         if current is not None:
@@ -394,6 +444,7 @@ class _AcpStream:
                 {key: value for key, value in tool.items() if value is not None}
             )
             return current
+        self.flush_stream()
         self._flush_segments()
         title = str(tool.get("title") or tool.get("kind") or "Grok Build tool").strip()
         entry = dict(tool)
@@ -403,20 +454,14 @@ class _AcpStream:
         entry["started_wall"] = time.time()
         entry["arguments"] = self._arguments(entry)
         self._tools[tool_id] = entry
-        self._emit(
-            {
-                "type": "tool",
-                "text": f"⚙ {title}",
-                "tool": {
-                    "name": title,
-                    "arguments": entry["arguments"],
-                    "status": "pending",
-                },
-            }
-        )
+        if self._shown_tool is None:
+            self._push_tool_start(tool_id)
+        else:
+            self._tool_queue.append(tool_id)
         return entry
 
-    def _finish_tool(self, entry: dict[str, Any], *, failed: bool) -> None:
+    def _push_tool_done(self, entry: dict[str, Any], *, failed: bool) -> None:
+        self.flush_stream()
         tool_id = str(entry.get("toolCallId") or "")
         self._tools.pop(tool_id, None)
         title = str(entry.get("title") or "Grok Build tool")
@@ -424,7 +469,8 @@ class _AcpStream:
             entry.get("arguments") if isinstance(entry.get("arguments"), dict) else {}
         )
         started = float(entry.get("started_at") or 0.0)
-        duration_ms = int((time.monotonic() - started) * 1000) if started else 0
+        ended = float(entry.get("ended_at") or 0.0) or time.monotonic()
+        duration_ms = max(1, int(round((ended - started) * 1000))) if started > 0 else 0
         result_text = _tool_result_text(entry)
         status = "error" if failed else "success"
         tool_payload: dict[str, Any] = {
@@ -465,11 +511,32 @@ class _AcpStream:
         self._emit(
             {
                 "type": "tool_done",
-                "text": f"⚙ {title} · {status}",
+                "text": f"⚙ {title} · {status}" + (f" · {duration_ms}ms" if duration_ms else ""),
                 "success": not failed,
                 "tool": tool_payload,
             }
         )
+
+    def _finish_tool(self, entry: dict[str, Any], *, failed: bool) -> None:
+        tool_id = str(entry.get("toolCallId") or "")
+        if tool_id == self._shown_tool:
+            self._push_tool_done(entry, failed=failed)
+            self._shown_tool = None
+            self._show_next_queued()
+        elif tool_id in self._tool_queue and tool_id in self._tools:
+            entry["held_failed"] = failed
+            entry["ended_at"] = time.monotonic()
+
+    def _show_next_queued(self) -> None:
+        while self._shown_tool is None and self._tool_queue:
+            tool_id = self._tool_queue.pop(0)
+            entry = self._tools.get(tool_id)
+            if entry is None:
+                continue
+            self._push_tool_start(tool_id)
+            if "held_failed" in entry:
+                self._push_tool_done(entry, failed=bool(entry["held_failed"]))
+                self._shown_tool = None
 
     def _on_tool_call(self, update: dict[str, Any]) -> None:
         entry = self._open_tool(update)
@@ -504,6 +571,7 @@ class _AcpStream:
         elif kind == "tool_call_update":
             self._on_tool_update(update)
         elif kind == "plan":
+            self.flush_stream()
             entries = update.get("entries")
             if isinstance(entries, list) and entries:
                 completed = sum(
@@ -519,14 +587,29 @@ class _AcpStream:
                 )
 
     def finish_unresolved_tools(self, *, cancelled: bool) -> None:
+        self.flush_stream()
         note = (
             "Cancelled before the tool finished."
             if cancelled
             else "Turn ended before the tool reported a result."
         )
+        leftovers = ([self._shown_tool] if self._shown_tool else []) + list(self._tool_queue)
+        self._tool_queue = []
+        for tool_id in leftovers:
+            if tool_id is None or tool_id not in self._tools:
+                continue
+            if tool_id != self._shown_tool:
+                self._push_tool_start(tool_id)
+            entry = self._tools[tool_id]
+            if "held_failed" in entry:
+                self._push_tool_done(entry, failed=bool(entry["held_failed"]))
+            else:
+                entry["rawOutput"] = note
+                self._push_tool_done(entry, failed=True)
+            self._shown_tool = None
         for entry in list(self._tools.values()):
             entry["rawOutput"] = note
-            self._finish_tool(entry, failed=True)
+            self._push_tool_done(entry, failed=True)
 
 
 def _option_for_added_project(params: dict[str, Any]) -> str:
