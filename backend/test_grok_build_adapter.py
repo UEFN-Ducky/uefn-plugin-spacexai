@@ -311,6 +311,22 @@ def test_launch_runs_full_acp_turn_with_mcp_permission_and_usage(
     assert _request(records, "initialize")["seen_key"] is True
 
 
+def test_tool_arguments_take_path_and_line_from_locations() -> None:
+    args = adapter_module._AcpStream._arguments
+    assert args({"rawInput": {"pattern": "x"}, "locations": [{"path": "a.py", "line": 7}]}) == {
+        "pattern": "x", "path": "a.py", "paths": ["a.py"], "line": 7}
+    assert args({"rawInput": {"path": "own.py"}, "locations": [{"path": "a.py"}]})["path"] == "own.py"
+    assert args({"rawInput": "ls"}) == {"input": "ls"}
+    assert args({}) == {}
+
+
+def test_persisted_thinking_has_a_duration() -> None:
+    stream = adapter_module._AcpStream("c", "r", lambda e: None)
+    stream._emit_thinking("Plan")
+    blocks = stream.finalize_blocks()
+    assert blocks[0]["text"] == "Plan" and blocks[0]["duration_ms"] >= 1
+
+
 def test_resume_uses_cached_login_and_does_not_repeat_system_prompt(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

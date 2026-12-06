@@ -328,6 +328,7 @@ class _AcpStream:
         self.blocks: list[dict[str, Any]] = []
         self._seg_text: list[str] = []
         self._seg_thinking: list[str] = []
+        self._thinking_started = 0.0
         self._tools: dict[str, dict[str, Any]] = {}
         self._shown_tool: str | None = None
         self._tool_queue: list[str] = []
@@ -374,14 +375,20 @@ class _AcpStream:
     def _emit_thinking(self, text: str) -> None:
         if not text:
             return
+        if not self._seg_thinking:
+            self._thinking_started = time.monotonic()
         self._seg_thinking.append(text)
         self._queue_delta("thinking", text)
 
-    def _flush_segments(self) -> None:
+    def _take_thinking(self) -> None:
         thinking = "".join(self._seg_thinking).strip()
         if thinking:
-            self.blocks.append({"type": "thinking", "text": thinking})
+            ms = int((time.monotonic() - self._thinking_started) * 1000)
+            self.blocks.append({"type": "thinking", "text": thinking, "duration_ms": max(ms, 1)})
         self._seg_thinking = []
+
+    def _flush_segments(self) -> None:
+        self._take_thinking()
         text = "".join(self._seg_text).strip()
         if text:
             self.blocks.append({"type": "text", "text": text})
@@ -392,29 +399,29 @@ class _AcpStream:
 
     def finalize_blocks(self) -> list[dict[str, Any]]:
         self.flush_stream()
-        thinking = "".join(self._seg_thinking).strip()
-        if thinking:
-            self.blocks.append({"type": "thinking", "text": thinking})
-        self._seg_thinking = []
+        self._take_thinking()
         return self.blocks
 
     @staticmethod
     def _arguments(tool: dict[str, Any]) -> dict[str, Any]:
         raw = tool.get("rawInput")
-        if isinstance(raw, dict):
-            return dict(raw)
-        if raw not in (None, ""):
-            return {"input": raw}
+        args: dict[str, Any] = dict(raw) if isinstance(raw, dict) else {}
+        if raw not in (None, "") and not isinstance(raw, dict):
+            args = {"input": raw}
+        # ACP locations ({path, line}) fill in the target when rawInput lacks it.
         locations = tool.get("locations")
-        if isinstance(locations, list):
-            paths = [
-                str(item.get("path") or "")
-                for item in locations
-                if isinstance(item, dict) and str(item.get("path") or "").strip()
-            ]
-            if paths:
-                return {"path": paths[0], "paths": paths}
-        return {}
+        locs = [
+            item
+            for item in (locations if isinstance(locations, list) else [])
+            if isinstance(item, dict) and str(item.get("path") or "").strip()
+        ]
+        if locs:
+            args.setdefault("path", str(locs[0]["path"]))
+            args.setdefault("paths", [str(item["path"]) for item in locs])
+            line = locs[0].get("line")
+            if isinstance(line, int) and not isinstance(line, bool):
+                args.setdefault("line", line)
+        return args
 
     def _push_tool_start(self, tool_id: str) -> None:
         self.flush_stream()
